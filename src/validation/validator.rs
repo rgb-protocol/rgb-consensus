@@ -821,6 +821,7 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
                     .verify_many_seals(seals.iter(), &commitment)
                     .map_err(|err| {
                         ValidationError::InvalidConsignment(match err {
+                            VerifyError::NullSeal => Failure::NullSeal(bundle_id, witness.txid),
                             VerifyError::Dbc(DbcError::NoDbcOutput) => {
                                 Failure::NoDbcOutput(witness.txid)
                             }

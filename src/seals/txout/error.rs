@@ -35,6 +35,9 @@ pub enum VerifyError<E: Error> {
     /// the provided witness transaction does not closes seal {0}.
     WitnessNotClosingSeal(Outpoint),
 
+    /// seal is defined over the null outpoint, which is not a UTXO and can never be closed.
+    NullSeal,
+
     /// seal lacks witness transaction id information.
     NoWitnessTxid,
 

@@ -208,6 +208,9 @@ pub enum Failure {
     /// first DBC-compatible output of witness transaction {0} doesn't match the provided proof
     /// type ({1})
     InvalidProofType(Txid, CloseMethod),
+    /// bundle {0} spends a seal defined over the null outpoint (all-zero txid, vout 0xFFFFFFFF)
+    /// with witness {1}; the null outpoint is not a UTXO and such a seal can never be closed.
+    NullSeal(BundleId, Txid),
 
     // State check errors
     /// state in {opid}/{state_type} is of {found} type, while schema requires
