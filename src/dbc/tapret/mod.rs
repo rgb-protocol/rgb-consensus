@@ -70,6 +70,7 @@ mod xonlypk;
 use bitcoin::key::{Secp256k1, UntweakedPublicKey};
 use bitcoin::taproot::LeafScript;
 use bitcoin::{ScriptBuf, TapNodeHash, Transaction as Tx};
+use strict_encoding::{DecodeError, ReadStruct, StrictDecode, TypedRead};
 use strict_types::{StrictDeserialize, StrictSerialize};
 pub use tapscript::{TapretCommitment, TAPRET_SCRIPT_COMMITMENT_PREFIX};
 pub use tx::TapretError;
@@ -100,15 +101,24 @@ pub enum TapretPathError {
     InvalidNodePartner(TapretNodePartner),
 }
 
+/// non-consensus ordering of hashes in TapretRightBranch
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Display)]
+#[display(doc_comments)]
+struct UnorderedRightBranch;
+
 /// Right-side hashing partner in the taproot script tree, used by
 /// [`TapretNodePartner::RightBranch`] to ensure correct consensus ordering of
 /// the child elements.
+///
+/// Both decoders (strict and serde) reject hashes not in consensus order: the
+/// node hash sorts its children, so a swapped pair would give a second encoding
+/// of the same commitment.
 #[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug, Display)]
-#[derive(StrictType, StrictDumb, StrictEncode, StrictDecode)]
+#[derive(StrictType, StrictDumb, StrictEncode)]
 #[strict_type(lib = LIB_NAME_BPCORE)]
 #[cfg_attr(
     feature = "serde",
-    derive(Serialize, Deserialize),
+    derive(Serialize),
     serde(crate = "serde_crate", rename_all = "camelCase")
 )]
 #[display("{left_node_hash}:{right_node_hash}")]
@@ -128,6 +138,21 @@ impl TapretRightBranch {
         }
     }
 
+    /// Constructs [`TapretRightBranch`] from branches hashes which must already
+    /// be in the consensus order.
+    fn with_ordered(
+        left: TapNodeHash,
+        right: TapNodeHash,
+    ) -> Result<TapretRightBranch, UnorderedRightBranch> {
+        if left > right {
+            return Err(UnorderedRightBranch);
+        }
+        Ok(TapretRightBranch {
+            left_node_hash: left,
+            right_node_hash: right,
+        })
+    }
+
     /// Returns hash of the left-side child node of the branch (having smaller
     /// hash value).
     #[inline]
@@ -144,26 +169,36 @@ impl TapretRightBranch {
     }
 }
 
-/*
 impl StrictDecode for TapretRightBranch {
-    fn strict_decode<D: Read>(
-        mut d: D,
-    ) -> Result<Self, strict_encoding::Error> {
-        let left_node_hash = StrictDecode::strict_decode(&mut d)?;
-        let right_node_hash = StrictDecode::strict_decode(d)?;
-        if left_node_hash > right_node_hash {
-            Err(strict_encoding::Error::DataIntegrityError(s!(
-                "non-cosensus ordering of hashes in TapretRightBranch"
-            )))
-        } else {
-            Ok(TapretRightBranch {
-                left_node_hash,
-                right_node_hash,
-            })
-        }
+    fn strict_decode(reader: &mut impl TypedRead) -> Result<Self, DecodeError> {
+        reader.read_struct(|r| {
+            let left_node_hash = r.read_field(fname!("leftNodeHash"))?;
+            let right_node_hash = r.read_field(fname!("rightNodeHash"))?;
+            TapretRightBranch::with_ordered(left_node_hash, right_node_hash)
+                .map_err(|err| DecodeError::DataIntegrityError(err.to_string()))
+        })
     }
 }
- */
+
+#[cfg(feature = "serde")]
+impl<'de> serde_crate::Deserialize<'de> for TapretRightBranch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where D: serde_crate::Deserializer<'de> {
+        #[derive(Deserialize)]
+        #[serde(crate = "serde_crate", rename_all = "camelCase")]
+        struct Unchecked {
+            left_node_hash: TapNodeHash,
+            right_node_hash: TapNodeHash,
+        }
+
+        let Unchecked {
+            left_node_hash,
+            right_node_hash,
+        } = Unchecked::deserialize(deserializer)?;
+        TapretRightBranch::with_ordered(left_node_hash, right_node_hash)
+            .map_err(serde_crate::de::Error::custom)
+    }
+}
 
 /// Information proving step of a tapret path in determined way within a given
 /// tap tree.
@@ -433,5 +468,36 @@ impl Proof<Method> for TapretProof {
     fn verify(&self, msg: &Commitment, tx: &Tx) -> Result<(), Self::Error> {
         self.method().verify_output(tx)?;
         ConvolveCommitProof::<_, Tx, _>::verify(self, msg, tx).map_err(ProofError::Commitment)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use amplify::confinement::Confined;
+    use bitcoin::hashes::Hash;
+    use strict_encoding::DeserializeError;
+
+    use super::*;
+
+    #[test]
+    fn right_branch_decoding_rejects_swapped_hashes() {
+        let a = TapNodeHash::from_byte_array([0x01; 32]);
+        let b = TapNodeHash::from_byte_array([0xff; 32]);
+        let partner = TapretNodePartner::RightBranch(TapretRightBranch::with(b, a));
+        let proof = TapretPathProof::with(partner, 0).unwrap();
+        let bytes = proof.to_strict_serialized::<{ usize::MAX }>().unwrap();
+        assert_eq!(TapretPathProof::from_strict_serialized(bytes.clone()).unwrap(), proof);
+
+        // the two hashes are the 64 bytes after the partner option and variant tags
+        let mut swapped = bytes.release();
+        let hashes = 2..66;
+        assert_eq!(swapped[hashes.clone()], [[0x01; 32], [0xff; 32]].concat());
+        swapped[hashes].rotate_left(32);
+        assert!(matches!(
+            TapretPathProof::from_strict_serialized::<{ usize::MAX }>(Confined::from_checked(
+                swapped
+            )),
+            Err(DeserializeError::Decode(DecodeError::DataIntegrityError(_)))
+        ));
     }
 }
