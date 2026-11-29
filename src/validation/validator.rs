@@ -720,7 +720,7 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         };
 
         for known_transition in &bundle.known_transitions {
-            self.validate_transition(known_transition, bundle, witness_tx, anchor)?;
+            self.validate_transition(known_transition, bundle, bundle_id, witness_tx, anchor)?;
             let KnownTransition { opid, transition } = known_transition;
             self.process_assignments(*opid, Some(witness_id), &transition.assignments)?;
             // each transition is connected once
@@ -778,7 +778,7 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         // [VALIDATION]: Validate genesis
         let genesis = self.consignment.genesis().clone();
         let claims = self.schema_rules.validate_state(
-            self.consignment.genesis(),
+            self.contract_id,
             OrdOpRef::Genesis(&genesis),
             self.contract_state.clone(),
             &BTreeMap::new(),
@@ -867,6 +867,7 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         &self,
         known_transition: &KnownTransition,
         bundle: &TransitionBundle,
+        bundle_id: BundleId,
         witness_tx: &Tx,
         anchor: &Anchor<DbcProof>,
     ) -> Result<(), ValidationError> {
@@ -884,14 +885,12 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
                 transition.contract_id(),
             )));
         }
-        let bundle_id = bundle.bundle_id();
-
         let mut state_by_type = BTreeMap::<AssignmentType, Vec<RevealedState>>::new();
         let mut seals = BTreeSet::<BlindSeal<Txid>>::new();
         for input in &transition.inputs {
             if bundle.input_map.get(&input).is_none_or(|v| *v != opid) {
                 return Err(ValidationError::InvalidConsignment(
-                    Failure::InputMapTransitionMismatch(bundle.bundle_id(), opid, input),
+                    Failure::InputMapTransitionMismatch(bundle_id, opid, input),
                 ));
             }
             let (seal, state) = self
@@ -909,7 +908,7 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         let witness = Witness::with(witness_tx.clone(), anchor.dbc_proof.clone());
         self.validate_seal_closing(seals, bundle_id, &witness, anchor.mpc_proof.clone())?;
         let claims = self.schema_rules.validate_state(
-            self.consignment.genesis(),
+            self.contract_id,
             OrdOpRef::Transition(transition, witness.txid, bundle_id),
             self.contract_state.clone(),
             &state_by_type,

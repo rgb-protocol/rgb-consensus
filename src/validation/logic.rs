@@ -40,7 +40,7 @@ use crate::vm::{
     Claim, ContractStateAccess, ContractStateEvolve, OpInfo, OrdOpRef, RgbIsa, VmContext,
 };
 use crate::{
-    Assign, AssignmentType, Assignments, AssignmentsRef, ExposedSeal, ExposedState, Genesis,
+    Assign, AssignmentType, Assignments, AssignmentsRef, ContractId, ExposedSeal, ExposedState,
     GlobalState, GlobalStateSchema, GlobalValues, MetaSchema, Metadata, OpId, Operation,
     OwnedStateSchema, RevealedState, Schema, SealClosingStrategy, Transition, TypedAssigns,
 };
@@ -52,7 +52,7 @@ impl SchemaRules {
     /// rules were verified with, so they cannot be mismatched with each other.
     pub fn validate_state<'validator, S: ContractStateAccess + ContractStateEvolve>(
         &'validator self,
-        genesis: &'validator Genesis,
+        contract_id: ContractId,
         op: OrdOpRef,
         contract_state: Rc<RefCell<S>>,
         prev_state: &'validator BTreeMap<AssignmentType, Vec<RevealedState>>,
@@ -122,7 +122,7 @@ impl SchemaRules {
 
         let op_info = OpInfo::with(opid, &op, prev_state);
         let context = VmContext {
-            contract_id: genesis.contract_id(),
+            contract_id,
             op_info,
             contract_state,
             pending_claims: RefCell::new(BTreeSet::new()),
