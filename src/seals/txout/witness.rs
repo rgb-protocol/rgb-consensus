@@ -24,9 +24,7 @@ use std::marker::PhantomData;
 use bitcoin::{Transaction as Tx, Txid};
 
 use super::{TxoSeal, VerifyError};
-use crate::commit_verify::mpc;
 use crate::dbc;
-use crate::single_use_seals::SealWitness;
 
 /// Witness of a bitcoin-based seal being closed. Includes both transaction and
 /// extra-transaction data.
@@ -57,45 +55,17 @@ impl<D: dbc::Proof> Witness<D> {
             _phantom: default!(),
         }
     }
-}
 
-impl<Seal: TxoSeal, Dbc: dbc::Proof> SealWitness<Seal> for Witness<Dbc> {
-    type Message = mpc::Commitment;
-    type Error = VerifyError<Dbc::Error>;
-
-    fn verify_seal(&self, seal: &Seal, msg: &Self::Message) -> Result<(), Self::Error> {
-        // 1. The seal must match tx inputs
-        let outpoint = seal.outpoint().ok_or(VerifyError::NoWitnessTxid)?;
-        // The null outpoint is not a UTXO: only coinbases spend it, and every block has a
-        // distinct one, so a seal on it would close once per block.
-        if outpoint.is_null() {
-            return Err(VerifyError::NullSeal);
-        }
-        if !self
-            .tx
-            .input
-            .iter()
-            .any(|txin| txin.previous_output == outpoint)
-        {
-            return Err(VerifyError::WitnessNotClosingSeal(outpoint));
-        }
-
-        // 2. Verify DBC with the giving closing method
-        self.proof.verify(msg, &self.tx).map_err(VerifyError::Dbc)
-    }
-
-    fn verify_many_seals<'seal>(
+    /// Checks that the witness transaction spends the outpoint of each of the seals. The
+    /// commitment of the witness transaction to the message is verified with the anchor.
+    pub fn verify_seal_outpoints_spent<'seal, Seal: TxoSeal + 'seal>(
         &self,
         seals: impl IntoIterator<Item = &'seal Seal>,
-        msg: &Self::Message,
-    ) -> Result<(), Self::Error>
-    where
-        Seal: 'seal,
-    {
+    ) -> Result<(), VerifyError<D::Error>> {
         for seal in seals {
-            // 1. Each seal must match tx inputs
             let outpoint = seal.outpoint().ok_or(VerifyError::NoWitnessTxid)?;
-            // The null outpoint can never be closed (see `verify_seal`).
+            // The null outpoint is not a UTXO: only coinbases spend it, and every block has a
+            // distinct one, so a seal on it would close once per block.
             if outpoint.is_null() {
                 return Err(VerifyError::NullSeal);
             }
@@ -108,9 +78,7 @@ impl<Seal: TxoSeal, Dbc: dbc::Proof> SealWitness<Seal> for Witness<Dbc> {
                 return Err(VerifyError::WitnessNotClosingSeal(outpoint));
             }
         }
-
-        // 2. Verify DBC with the giving closing method
-        self.proof.verify(msg, &self.tx).map_err(VerifyError::Dbc)
+        Ok(())
     }
 }
 
@@ -124,10 +92,8 @@ mod test {
     };
 
     use super::{VerifyError, Witness};
-    use crate::commit_verify::mpc;
     use crate::dbc::opret::OpretProof;
     use crate::seals::txout::BlindSeal;
-    use crate::single_use_seals::SealWitness;
 
     fn tx_spending(prevouts: &[OutPoint]) -> Transaction {
         Transaction {
@@ -163,12 +129,12 @@ mod test {
         let non_coinbase = tx_spending(&[other, null_outpoint]);
         assert!(!non_coinbase.is_coinbase());
 
-        // The DBC proof is a stand-in: the null seal is rejected before it is ever verified.
-        let msg = mpc::Commitment::from([0u8; 32]);
         for tx in [coinbase, non_coinbase] {
             let witness = Witness::with(tx, OpretProof::default());
-            assert!(matches!(witness.verify_seal(&seal, &msg), Err(VerifyError::NullSeal)));
-            assert!(matches!(witness.verify_many_seals([&seal], &msg), Err(VerifyError::NullSeal)));
+            assert!(matches!(
+                witness.verify_seal_outpoints_spent([&seal]),
+                Err(VerifyError::NullSeal)
+            ));
         }
     }
 }

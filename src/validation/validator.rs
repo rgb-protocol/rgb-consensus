@@ -32,10 +32,9 @@ use super::status::{Failure, Warning};
 use super::{CheckedConsignment, ConsignmentApi, DbcError, DbcProof, Status};
 use crate::assignments::RevealedAssign;
 use crate::commit_verify::mpc;
-use crate::dbc::{Anchor, Proof};
+use crate::dbc::Proof;
 use crate::operation::seal::ExposedSeal;
 use crate::seals::txout::{VerifyError, Witness};
-use crate::single_use_seals::SealWitness;
 use crate::txout::BlindSeal;
 use crate::validation::{EAnchor, OpsDag, SchemaRules, SpvProof};
 use crate::vm::{Claim, ContractStateAccess, ContractStateEvolve, OrdOpRef, WitnessOrd};
@@ -704,7 +703,9 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         };
 
         let bundle_id = bundle.bundle_id();
-        let witness_id = witness_tx.compute_txid();
+        // built once per bundle: it holds a copy of the witness transaction and its id
+        let witness = Witness::with(witness_tx.clone(), anchor.dbc_proof.clone());
+        let witness_id = witness.txid;
         self.witnesses
             .entry(witness_id)
             .or_insert_with(|| PendingWitness {
@@ -719,8 +720,10 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
             layer1: self.chain_net.layer1(),
         };
 
+        // the anchor commits to the whole bundle, not to its single transitions
+        self.validate_anchor(bundle_id, &witness, anchor)?;
         for known_transition in &bundle.known_transitions {
-            self.validate_transition(known_transition, bundle, bundle_id, witness_tx, anchor)?;
+            self.validate_transition(known_transition, bundle, bundle_id, &witness)?;
             let KnownTransition { opid, transition } = known_transition;
             self.process_assignments(*opid, Some(witness_id), &transition.assignments)?;
             // each transition is connected once
@@ -812,55 +815,48 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         Ok(())
     }
 
-    /// Single-use-seal closing validation.
+    /// Anchor validation.
     ///
-    /// Checks that the set of seals is closed over the message, which is
-    /// multi-protocol commitment, by utilizing witness, consisting of
-    /// transaction with deterministic bitcoin commitments (defined by
-    /// generic type `Dbc`) and extra-transaction data, which are taken from
-    /// anchor's DBC proof.
+    /// Checks that the witness transaction commits, through the deterministic
+    /// bitcoin commitment of the anchor's DBC proof, to a multi-protocol
+    /// commitment which contains the bundle under the current contract.
     ///
-    /// Additionally, checks that the provided message contains commitment to
-    /// the bundle under the current contract.
-    fn validate_seal_closing(
+    /// The anchor is the same for all the transitions of the bundle, so it is
+    /// verified once per bundle: each transition then only checks that the
+    /// witness transaction spends the outpoints of its seals.
+    fn validate_anchor(
         &self,
-        seals: BTreeSet<BlindSeal<Txid>>,
         bundle_id: BundleId,
         witness: &Witness<DbcProof>,
-        mpc_proof: mpc::MerkleProof,
+        anchor: &EAnchor,
     ) -> Result<(), ValidationError> {
         let message = mpc::Message::from(bundle_id);
-        let anchor = Anchor::new(mpc_proof, witness.proof.clone());
         // [VALIDATION]: Checking anchor MPC commitment
-        match anchor.convolve(self.contract_id, message) {
-            Err(err) => {
-                // The operation is not committed to bitcoin transaction graph!
-                // Ultimate failure. But continuing to detect the rest (after reporting it).
-                return Err(ValidationError::InvalidConsignment(Failure::MpcInvalid(
-                    bundle_id,
-                    witness.txid,
-                    Box::new(err),
-                )));
-            }
-            Ok(commitment) => {
-                // [VALIDATION]: CHECKING SINGLE-USE-SEALS
-                witness
-                    .verify_many_seals(seals.iter(), &commitment)
-                    .map_err(|err| {
-                        ValidationError::InvalidConsignment(match err {
-                            VerifyError::NullSeal => Failure::NullSeal(bundle_id, witness.txid),
-                            VerifyError::Dbc(DbcError::NoDbcOutput) => {
-                                Failure::NoDbcOutput(witness.txid)
-                            }
-                            VerifyError::Dbc(DbcError::MethodMismatch(_)) => {
-                                Failure::InvalidProofType(witness.txid, witness.proof.method())
-                            }
-                            err => Failure::SealsInvalid(bundle_id, witness.txid, err.to_string()),
-                        })
-                    })?;
-            }
-        }
-        Ok(())
+        let commitment = anchor.convolve(self.contract_id, message).map_err(|err| {
+            // The operation is not committed to bitcoin transaction graph!
+            ValidationError::InvalidConsignment(Failure::MpcInvalid(
+                bundle_id,
+                witness.txid,
+                Box::new(err),
+            ))
+        })?;
+        // [VALIDATION]: Verify commitment
+        anchor
+            .dbc_proof
+            .verify(&commitment, &witness.tx)
+            .map_err(|err| {
+                ValidationError::InvalidConsignment(match err {
+                    DbcError::NoDbcOutput => Failure::NoDbcOutput(witness.txid),
+                    DbcError::MethodMismatch(_) => {
+                        Failure::InvalidProofType(witness.txid, anchor.dbc_proof.method())
+                    }
+                    err => Failure::SealsInvalid(
+                        bundle_id,
+                        witness.txid,
+                        VerifyError::Dbc(err).to_string(),
+                    ),
+                })
+            })
     }
 
     fn validate_transition(
@@ -868,8 +864,7 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         known_transition: &KnownTransition,
         bundle: &TransitionBundle,
         bundle_id: BundleId,
-        witness_tx: &Tx,
-        anchor: &Anchor<DbcProof>,
+        witness: &Witness<DbcProof>,
     ) -> Result<(), ValidationError> {
         let KnownTransition { opid, transition } = known_transition;
         let opid = *opid;
@@ -905,8 +900,16 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
                 return Err(ValidationError::InvalidConsignment(Failure::CyclicGraph(input)));
             };
         }
-        let witness = Witness::with(witness_tx.clone(), anchor.dbc_proof.clone());
-        self.validate_seal_closing(seals, bundle_id, &witness, anchor.mpc_proof.clone())?;
+        // [VALIDATION]: CHECKING SINGLE-USE-SEALS
+        witness
+            .verify_seal_outpoints_spent(seals.iter())
+            .map_err(|err| {
+                let failure = match err {
+                    VerifyError::NullSeal => Failure::NullSeal(bundle_id, witness.txid),
+                    other => Failure::SealsInvalid(bundle_id, witness.txid, other.to_string()),
+                };
+                ValidationError::InvalidConsignment(failure)
+            })?;
         let claims = self.schema_rules.validate_state(
             self.contract_id,
             OrdOpRef::Transition(transition, witness.txid, bundle_id),
