@@ -433,7 +433,9 @@ impl PendingValidation {
     /// then.
     ///
     /// An archived witness fails here rather than at [`Self::finalize`], so the
-    /// caller can stop instead of resolving the rest first. A witness above
+    /// caller can stop instead of resolving the rest first. A rejected witness
+    /// is left unresolved, so it keeps appearing in
+    /// [`Self::unresolved_witnesses`]. A witness above
     /// `safe_height` is noted for the `UnsafeHistory` warning as it arrives, so
     /// a caller with a stricter policy than consensus can act on it
     /// immediately.
@@ -447,13 +449,13 @@ impl PendingValidation {
         let Some(witness) = self.witnesses.get_mut(&res.txid) else {
             return Err(ValidationError::UnknownWitness(res.txid));
         };
-        witness.ord = Some(res.ord);
         if res.ord == WitnessOrd::Archived {
             return Err(ValidationError::InvalidConsignment(Failure::SealNoPubWitness(
                 witness.bundle_id,
                 res.txid,
             )));
         }
+        witness.ord = Some(res.ord);
         let mut safety = WitnessSafety::Safe;
         if let Some(safe_height) = self.safe_height {
             match res.ord {
@@ -467,10 +469,11 @@ impl PendingValidation {
                         safety = WitnessSafety::Unsafe;
                     }
                 }
-                WitnessOrd::Tentative | WitnessOrd::Ignored | WitnessOrd::Archived => {
+                WitnessOrd::Tentative | WitnessOrd::Ignored => {
                     self.unsafe_history.entry(0).or_default().insert(res.txid);
                     safety = WitnessSafety::Unsafe;
                 }
+                WitnessOrd::Archived => unreachable!("archived witnesses are rejected above"),
             }
         }
         if let Some(warning) = res.warning {
@@ -985,5 +988,45 @@ mod test {
             Err(WitnessResolverError::NotSupported)
         );
         assert_eq!(get_block_header(CheckedWitnessResolver { inner: WithHeaders }), Ok(header()));
+    }
+
+    /// `resolve_witness` must reject an archived witness *without* recording its
+    /// ordering: otherwise the rejected witness counts as resolved, and a caller
+    /// that ignores the error and calls `finalize` gets a `Valid` status for a
+    /// consignment whose witness was archived.
+    #[test]
+    fn archived_witness_stays_unresolved() {
+        let txid = Txid::all_zeros();
+        let bundle_id = BundleId::from([0xADu8; 32]);
+        let mut pending = PendingValidation {
+            warnings: vec![],
+            ops_dag: None,
+            chain_net: ChainNet::BitcoinTestnet4,
+            safe_height: None,
+            witnesses: BTreeMap::from([(txid, PendingWitness {
+                bundle_id,
+                spv_proof: None,
+                ord: None,
+            })]),
+            pending_claims: BTreeSet::new(),
+            resolved_claims: BTreeSet::new(),
+            unsafe_history: HashMap::new(),
+        };
+
+        let err = pending
+            .resolve_witness(WitnessResolution {
+                txid,
+                ord: WitnessOrd::Archived,
+                warning: None,
+            })
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ValidationError::InvalidConsignment(Failure::SealNoPubWitness(bundle_id, txid))
+        );
+        assert!(
+            !pending.is_resolved(),
+            "an archived (rejected) witness must not count as resolved"
+        );
     }
 }
