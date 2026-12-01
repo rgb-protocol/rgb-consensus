@@ -671,15 +671,36 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         Ok(validator)
     }
 
-    /// Validates the next bundle and hands back the witness it waits on.
+    /// Validates the next bundle and hands back the validator together with the
+    /// witness the bundle waits on.
     ///
-    /// Returns `None` once every bundle has been visited; calling it again then
-    /// is harmless. The task is returned as soon as the bundle it belongs to has
-    /// been validated, so a caller can start resolving it while the remaining
+    /// The task is `None` once every bundle has been visited; calling it again
+    /// then is harmless. The task is returned as soon as the bundle it belongs to
+    /// has been validated, so a caller can start resolving it while the remaining
     /// bundles are still being checked.
-    pub fn next_bundle(&mut self) -> Result<Option<WitnessTask>, ValidationError> {
+    ///
+    /// The validator is handed back only if the bundle is valid, so the walk
+    /// can't go on past a bundle that failed.
+    ///
+    /// ```
+    /// # use rgbcore::validation::{ConsignmentApi, PendingValidation, ValidationError, Validator};
+    /// # use rgbcore::vm::{ContractStateAccess, ContractStateEvolve};
+    /// fn walk<S: ContractStateAccess + ContractStateEvolve, C: ConsignmentApi>(
+    ///     mut validator: Validator<S, C>,
+    /// ) -> Result<PendingValidation, ValidationError> {
+    ///     loop {
+    ///         let (next, task) = validator.next_bundle()?;
+    ///         validator = next;
+    ///         let Some(task) = task else { break };
+    ///         // the witness of the task can be resolved from here on
+    ///         let _ = task;
+    ///     }
+    ///     validator.finish()
+    /// }
+    /// ```
+    pub fn next_bundle(mut self) -> Result<(Self, Option<WitnessTask>), ValidationError> {
         let Some((bundle, anchor, witness_tx, spv_proof)) = self.bundles.next() else {
-            return Ok(None);
+            return Ok((self, None));
         };
 
         let bundle_id = bundle.bundle_id();
@@ -708,7 +729,7 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
             }
         }
 
-        Ok(Some(task))
+        Ok((self, Some(task)))
     }
 
     /// Ends phase 1, validating any bundle not yet visited.
@@ -719,7 +740,13 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
     ///
     /// When `build_ops_dag` is set, the DAG has no duplicated edges.
     pub fn finish(mut self) -> Result<PendingValidation, ValidationError> {
-        while self.next_bundle()?.is_some() {}
+        loop {
+            let (validator, task) = self.next_bundle()?;
+            self = validator;
+            if task.is_none() {
+                break;
+            }
+        }
 
         let ops_dag = self.ops_dag.map(RefCell::into_inner);
 
