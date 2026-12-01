@@ -16,7 +16,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use aluvm::library::LibId;
@@ -24,7 +24,7 @@ use amplify::confinement::ConfinedOrdMap;
 use armor::{ArmorHeader, AsciiArmor, StrictArmor};
 use strict_encoding::{StrictDeserialize, StrictSerialize};
 use strict_types::typesys::{Error as TypeSystemError, UnknownType};
-use strict_types::{SystemBuilder, TypeLib, TypeLibId, TypeSystem};
+use strict_types::{SemId, SystemBuilder, Ty, TypeLib, TypeLibId, TypeSystem};
 
 use crate::validation::{Scripts, ValidationError};
 use crate::{Schema, SchemaId, LIB_NAME_RGB_LOGIC};
@@ -64,6 +64,10 @@ pub enum SchemaDefError {
     /// the type libraries do not define a type the schema commits to. {0}
     #[from]
     TypeAbsent(UnknownType),
+
+    /// the type {0} is a collection of items which take no bytes, so that
+    /// decoding it produces any number of values out of no data.
+    ZeroSizedItems(SemId),
 
     /// {0}
     #[from]
@@ -286,6 +290,59 @@ impl SchemaRules {
         }
         if let Some(id) = scripts.keys().find(|id| !reachable.contains(*id)) {
             return Err(SchemaDefError::ScriptExtraneous(*id));
+        }
+
+        // A collection of items which take no bytes decodes into as many values
+        // as its length prefix says, or as nested arrays multiply, without the
+        // data growing with them: the types of a schema can't have one. Whether
+        // a type takes no bytes is settled after the types it is made of, which
+        // the stack visits first.
+        let mut zero_sized = BTreeMap::<SemId, bool>::new();
+        let mut stack = trusted_types
+            .keys()
+            .map(|sem_id| (*sem_id, false))
+            .collect::<Vec<_>>();
+        while let Some((sem_id, parts_visited)) = stack.pop() {
+            if zero_sized.contains_key(&sem_id) {
+                continue;
+            }
+            let parts = match trusted_types.get(sem_id) {
+                Some(Ty::Array(item, len)) if *len > 0 => vec![*item],
+                Some(Ty::Tuple(fields)) => fields.iter().copied().collect(),
+                Some(Ty::Struct(fields)) => fields.iter().map(|field| field.ty).collect(),
+                _ => vec![],
+            };
+            let unsettled = parts
+                .iter()
+                .filter(|part| !zero_sized.contains_key(*part))
+                .copied()
+                .collect::<Vec<_>>();
+            if !parts_visited && !unsettled.is_empty() {
+                stack.push((sem_id, true));
+                stack.extend(unsettled.into_iter().map(|part| (part, false)));
+                continue;
+            }
+            let takes_no_bytes = match trusted_types.get(sem_id) {
+                Some(ty) if *ty == Ty::UNIT => true,
+                Some(Ty::Array(_, 0)) => true,
+                Some(Ty::Array(..) | Ty::Tuple(_) | Ty::Struct(_)) => {
+                    parts.iter().all(|part| zero_sized.get(part) == Some(&true))
+                }
+                _ => false,
+            };
+            zero_sized.insert(sem_id, takes_no_bytes);
+        }
+        let item_takes_no_bytes = |item: &SemId| zero_sized.get(item) == Some(&true);
+        for (sem_id, ty) in trusted_types.iter() {
+            let unbacked = match ty {
+                Ty::Array(item, len) => *len > 0 && item_takes_no_bytes(item),
+                Ty::List(item, _) | Ty::Set(item, _) => item_takes_no_bytes(item),
+                Ty::Map(key, value, _) => item_takes_no_bytes(key) && item_takes_no_bytes(value),
+                _ => false,
+            };
+            if unbacked {
+                return Err(SchemaDefError::ZeroSizedItems(*sem_id));
+            }
         }
 
         schema.verify(&trusted_types)?;
