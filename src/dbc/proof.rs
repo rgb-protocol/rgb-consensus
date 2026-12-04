@@ -72,6 +72,56 @@ pub enum Method {
 
 impl DbcMethod for Method {}
 
+impl Method {
+    /// Checks that the first output of the transaction which can host a
+    /// deterministic bitcoin commitment (i.e. the first one being either an
+    /// OP_RETURN or a taproot output) is the one this method commits to.
+    ///
+    /// Each method alone only looks for the first output of its own kind, so
+    /// without this rule a transaction having both an OP_RETURN and a taproot
+    /// output could host two distinct commitments.
+    pub(super) fn verify_output<E: Error>(self, tx: &Tx) -> Result<(), ProofError<E>> {
+        let output_method = tx
+            .output
+            .iter()
+            .find_map(|out| {
+                if out.script_pubkey.is_op_return() {
+                    Some(Method::OpretFirst)
+                } else if out.script_pubkey.is_p2tr() {
+                    Some(Method::TapretFirst)
+                } else {
+                    None
+                }
+            })
+            .ok_or(ProofError::NoDbcOutput)?;
+        if output_method != self {
+            return Err(ProofError::MethodMismatch(output_method));
+        }
+        Ok(())
+    }
+}
+
+/// Errors verifying a DBC proof against a transaction.
+#[derive(Clone, Eq, PartialEq, Debug, Display, Error)]
+#[cfg_attr(
+    feature = "serde",
+    derive(Serialize, Deserialize),
+    serde(crate = "serde_crate", rename_all = "camelCase")
+)]
+#[display(doc_comments)]
+pub enum ProofError<E: Error> {
+    /// transaction has no taproot or OP_RETURN output.
+    NoDbcOutput,
+
+    /// first taproot or OP_RETURN output of the transaction can only host a
+    /// {0} commitment, which doesn't match the method of the proof.
+    MethodMismatch(Method),
+
+    /// Error verifying the commitment in the output selected by the method.
+    #[display(inner)]
+    Commitment(E),
+}
+
 impl FromStr for Method {
     type Err = MethodParseError;
 
@@ -95,5 +145,88 @@ pub trait Proof<M: DbcMethod = Method>:
     fn method(&self) -> M;
 
     /// Verifies DBC proof against the provided transaction.
+    ///
+    /// The commitment must be in the first output of the transaction which is
+    /// either an OP_RETURN or a taproot one, and the kind of that output must
+    /// match the method of the proof.
     fn verify(&self, msg: &mpc::Commitment, tx: &Tx) -> Result<(), Self::Error>;
+}
+
+#[cfg(test)]
+mod test {
+    use amplify::Bytes32;
+    use bitcoin::absolute::LockTime;
+    use bitcoin::key::{Secp256k1, UntweakedPublicKey};
+    use bitcoin::transaction::Version;
+    use bitcoin::{Amount, ScriptBuf, TxOut};
+
+    use super::*;
+    use crate::commit_verify::{ConvolveCommit, EmbedCommitVerify};
+    use crate::dbc::opret::{OpretFirst, OpretProof};
+    use crate::dbc::tapret::{TapretPathProof, TapretProof};
+
+    fn tx_with(scripts: impl IntoIterator<Item = ScriptBuf>) -> Tx {
+        Tx {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![],
+            output: scripts
+                .into_iter()
+                .map(|script_pubkey| TxOut {
+                    value: Amount::ZERO,
+                    script_pubkey,
+                })
+                .collect(),
+        }
+    }
+
+    /// A proof only verifies when the first output being either an OP_RETURN or a taproot one is
+    /// of the kind of its method, even if the transaction does commit to the message in the first
+    /// output of that kind: otherwise a transaction with both kinds of output could host two
+    /// distinct commitments, each one with a valid proof.
+    #[test]
+    fn commitment_must_be_in_first_dbc_output() {
+        let msg = mpc::Commitment::from(Bytes32::from([0x42; 32]));
+        let internal_pk = UntweakedPublicKey::from_str(
+            "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        )
+        .unwrap();
+        let other = ScriptBuf::from_bytes(vec![0x00, 0x14].into_iter().chain([0x11; 20]).collect());
+        let opret = ScriptBuf::from_bytes(vec![0x6a]);
+        let p2tr = ScriptBuf::new_p2tr(&Secp256k1::new(), internal_pk, None);
+        let supplement = TapretProof {
+            path_proof: TapretPathProof::root(0),
+            internal_pk,
+        };
+
+        // no output able to host a commitment
+        let tx = tx_with([other.clone()]);
+        assert_eq!(OpretProof::default().verify(&msg, &tx), Err(ProofError::NoDbcOutput));
+        assert_eq!(supplement.verify(&msg, &tx), Err(ProofError::NoDbcOutput));
+
+        for opret_first in [true, false] {
+            let dbc_outputs = if opret_first {
+                [opret.clone(), p2tr.clone()]
+            } else {
+                [p2tr.clone(), opret.clone()]
+            };
+            let scripts = [other.clone()].into_iter().chain(dbc_outputs);
+
+            let mut opret_tx = tx_with(scripts.clone());
+            let opret_proof =
+                EmbedCommitVerify::<_, OpretFirst>::embed_commit(&mut opret_tx, &msg).unwrap();
+            let (tapret_tx, tapret_proof) =
+                tx_with(scripts).convolve_commit(&supplement, &msg).unwrap();
+
+            let (opret_res, tapret_res) =
+                (opret_proof.verify(&msg, &opret_tx), tapret_proof.verify(&msg, &tapret_tx));
+            if opret_first {
+                assert_eq!(opret_res, Ok(()));
+                assert_eq!(tapret_res, Err(ProofError::MethodMismatch(Method::OpretFirst)));
+            } else {
+                assert_eq!(opret_res, Err(ProofError::MethodMismatch(Method::TapretFirst)));
+                assert_eq!(tapret_res, Ok(()));
+            }
+        }
+    }
 }

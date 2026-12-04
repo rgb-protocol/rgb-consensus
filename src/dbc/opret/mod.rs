@@ -31,7 +31,7 @@ use strict_encoding::{DefaultBasedStrictDumb, StrictDeserialize, StrictSerialize
 use crate::commit_verify::mpc::Commitment;
 use crate::commit_verify::{CommitmentProtocol, EmbedCommitVerify, EmbedVerifyError};
 use crate::dbc::proof::Method;
-use crate::dbc::Proof;
+use crate::dbc::{Proof, ProofError};
 use crate::LIB_NAME_BPCORE;
 
 /// Marker non-instantiable enum defining LNPBP-12 taproot OP_RETURN (`tapret`)
@@ -73,11 +73,13 @@ impl StrictSerialize for OpretProof {}
 impl StrictDeserialize for OpretProof {}
 
 impl Proof<Method> for OpretProof {
-    type Error = EmbedVerifyError<OpretError>;
+    type Error = ProofError<EmbedVerifyError<OpretError>>;
 
     fn method(&self) -> Method { Method::OpretFirst }
 
-    fn verify(&self, msg: &Commitment, tx: &Tx) -> Result<(), EmbedVerifyError<OpretError>> {
+    fn verify(&self, msg: &Commitment, tx: &Tx) -> Result<(), Self::Error> {
+        self.method().verify_output(tx)?;
         <Tx as EmbedCommitVerify<Commitment, OpretFirst>>::verify(tx, msg, self)
+            .map_err(ProofError::Commitment)
     }
 }

@@ -29,12 +29,12 @@ use amplify::confinement::Collection;
 use bitcoin::{Transaction as Tx, Txid};
 
 use super::status::{Failure, Warning};
-use super::{CheckedConsignment, ConsignmentApi, DbcProof, Status};
+use super::{CheckedConsignment, ConsignmentApi, DbcError, DbcProof, Status};
 use crate::assignments::RevealedAssign;
 use crate::commit_verify::mpc;
-use crate::dbc::{self, Anchor};
+use crate::dbc::{Anchor, Proof};
 use crate::operation::seal::ExposedSeal;
-use crate::seals::txout::{CloseMethod, Witness};
+use crate::seals::txout::{VerifyError, Witness};
 use crate::single_use_seals::SealWitness;
 use crate::txout::BlindSeal;
 use crate::validation::{EAnchor, OpsDag, SchemaRules, SpvProof};
@@ -795,16 +795,13 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
     ///
     /// Additionally, checks that the provided message contains commitment to
     /// the bundle under the current contract.
-    fn validate_seal_closing<Dbc: dbc::Proof>(
+    fn validate_seal_closing(
         &self,
         seals: BTreeSet<BlindSeal<Txid>>,
         bundle_id: BundleId,
-        witness: &Witness<Dbc>,
+        witness: &Witness<DbcProof>,
         mpc_proof: mpc::MerkleProof,
-    ) -> Result<(), ValidationError>
-    where
-        Witness<Dbc>: SealWitness<BlindSeal<Txid>, Message = mpc::Commitment>,
-    {
+    ) -> Result<(), ValidationError> {
         let message = mpc::Message::from(bundle_id);
         let anchor = Anchor::new(mpc_proof, witness.proof.clone());
         // [VALIDATION]: Checking anchor MPC commitment
@@ -819,37 +816,19 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
                 )));
             }
             Ok(commitment) => {
-                // [VALIDATION]: Verify commitment
-                let Some(output) =
-                    witness.tx.output.iter().find(|out| {
-                        out.script_pubkey.is_op_return() || out.script_pubkey.is_p2tr()
-                    })
-                else {
-                    return Err(ValidationError::InvalidConsignment(Failure::NoDbcOutput(
-                        witness.txid,
-                    )));
-                };
-                let output_method = if output.script_pubkey.is_op_return() {
-                    CloseMethod::OpretFirst
-                } else {
-                    CloseMethod::TapretFirst
-                };
-                let proof_method = witness.proof.method();
-                if proof_method != output_method {
-                    return Err(ValidationError::InvalidConsignment(Failure::InvalidProofType(
-                        witness.txid,
-                        proof_method,
-                    )));
-                }
                 // [VALIDATION]: CHECKING SINGLE-USE-SEALS
                 witness
                     .verify_many_seals(seals.iter(), &commitment)
                     .map_err(|err| {
-                        ValidationError::InvalidConsignment(Failure::SealsInvalid(
-                            bundle_id,
-                            witness.txid,
-                            err.to_string(),
-                        ))
+                        ValidationError::InvalidConsignment(match err {
+                            VerifyError::Dbc(DbcError::NoDbcOutput) => {
+                                Failure::NoDbcOutput(witness.txid)
+                            }
+                            VerifyError::Dbc(DbcError::MethodMismatch(_)) => {
+                                Failure::InvalidProofType(witness.txid, witness.proof.method())
+                            }
+                            err => Failure::SealsInvalid(bundle_id, witness.txid, err.to_string()),
+                        })
                     })?;
             }
         }

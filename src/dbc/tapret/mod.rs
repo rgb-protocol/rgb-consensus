@@ -78,7 +78,7 @@ pub use xonlypk::TapretKeyError;
 use crate::commit_verify::mpc::Commitment;
 use crate::commit_verify::{CommitmentProtocol, ConvolveCommitProof, ConvolveVerifyError};
 use crate::dbc::proof::Method;
-use crate::dbc::Proof;
+use crate::dbc::{Proof, ProofError};
 use crate::LIB_NAME_BPCORE;
 
 /// Marker non-instantiable enum defining LNPBP-12 taproot OP_RETURN (`tapret`)
@@ -426,11 +426,12 @@ impl TapretProof {
 }
 
 impl Proof<Method> for TapretProof {
-    type Error = ConvolveVerifyError;
+    type Error = ProofError<ConvolveVerifyError>;
 
     fn method(&self) -> Method { Method::TapretFirst }
 
-    fn verify(&self, msg: &Commitment, tx: &Tx) -> Result<(), ConvolveVerifyError> {
-        ConvolveCommitProof::<_, Tx, _>::verify(self, msg, tx)
+    fn verify(&self, msg: &Commitment, tx: &Tx) -> Result<(), Self::Error> {
+        self.method().verify_output(tx)?;
+        ConvolveCommitProof::<_, Tx, _>::verify(self, msg, tx).map_err(ProofError::Commitment)
     }
 }

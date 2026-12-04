@@ -27,7 +27,7 @@ use crate::commit_verify::mpc::Commitment;
 use crate::commit_verify::{ConvolveVerifyError, EmbedVerifyError};
 use crate::dbc::opret::{OpretError, OpretProof};
 use crate::dbc::tapret::TapretProof;
-use crate::dbc::{self, Method};
+use crate::dbc::{self, Method, ProofError};
 use crate::LIB_NAME_RGB_LOGIC;
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Display, Error)]
@@ -38,6 +38,13 @@ use crate::LIB_NAME_RGB_LOGIC;
 )]
 #[display(doc_comments)]
 pub enum DbcError {
+    /// transaction has no taproot or OP_RETURN output.
+    NoDbcOutput,
+
+    /// first taproot or OP_RETURN output of the transaction can only host a
+    /// {0} commitment, which doesn't match the method of the proof.
+    MethodMismatch(Method),
+
     /// transaction doesn't contain OP_RETURN output.
     NoOpretOutput,
 
@@ -95,22 +102,36 @@ impl dbc::Proof for DbcProof {
     }
 
     fn verify(&self, msg: &Commitment, tx: &Tx) -> Result<(), Self::Error> {
+        fn output_error<E: std::error::Error>(
+            err: ProofError<E>,
+            commitment_error: impl FnOnce(E) -> DbcError,
+        ) -> DbcError {
+            match err {
+                ProofError::NoDbcOutput => DbcError::NoDbcOutput,
+                ProofError::MethodMismatch(method) => DbcError::MethodMismatch(method),
+                ProofError::Commitment(err) => commitment_error(err),
+            }
+        }
         match self {
-            DbcProof::Tapret(tapret) => tapret.verify(msg, tx).map_err(|err| match err {
-                ConvolveVerifyError::CommitmentMismatch => DbcError::CommitmentMismatch,
-                ConvolveVerifyError::ImpossibleMessage => DbcError::ImpossibleMessage,
-                ConvolveVerifyError::InvalidProof => DbcError::InvalidProof,
+            DbcProof::Tapret(tapret) => tapret.verify(msg, tx).map_err(|err| {
+                output_error(err, |err| match err {
+                    ConvolveVerifyError::CommitmentMismatch => DbcError::CommitmentMismatch,
+                    ConvolveVerifyError::ImpossibleMessage => DbcError::ImpossibleMessage,
+                    ConvolveVerifyError::InvalidProof => DbcError::InvalidProof,
+                })
             }),
-            DbcProof::Opret(opret) => opret.verify(msg, tx).map_err(|err| match err {
-                EmbedVerifyError::CommitmentMismatch => DbcError::CommitmentMismatch,
-                EmbedVerifyError::InvalidMessage(OpretError::NoOpretOutput) => {
-                    DbcError::NoOpretOutput
-                }
-                EmbedVerifyError::InvalidMessage(OpretError::InvalidOpretScript) => {
-                    DbcError::InvalidOpretScript
-                }
-                EmbedVerifyError::InvalidProof => DbcError::UnrestorableProof,
-                EmbedVerifyError::ProofMismatch => DbcError::ProofMismatch,
+            DbcProof::Opret(opret) => opret.verify(msg, tx).map_err(|err| {
+                output_error(err, |err| match err {
+                    EmbedVerifyError::CommitmentMismatch => DbcError::CommitmentMismatch,
+                    EmbedVerifyError::InvalidMessage(OpretError::NoOpretOutput) => {
+                        DbcError::NoOpretOutput
+                    }
+                    EmbedVerifyError::InvalidMessage(OpretError::InvalidOpretScript) => {
+                        DbcError::InvalidOpretScript
+                    }
+                    EmbedVerifyError::InvalidProof => DbcError::UnrestorableProof,
+                    EmbedVerifyError::ProofMismatch => DbcError::ProofMismatch,
+                })
             }),
         }
     }
