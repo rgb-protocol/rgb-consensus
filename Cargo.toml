@@ -51,6 +51,10 @@ rgb-strict-encoding = { version = "~1.0.6", features = [
 rgb-strict-types = { version = "~1.0.6", features = [
     "armor",
 ] }
+# not used directly: pin amplify dependencies to avoid unreviewed updates
+amplify_derive = "=4.0.1"
+amplify_num = "=0.5.4"
+amplify_syn = "=2.0.1"
 
 [features]
 default = []
