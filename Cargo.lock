@@ -820,10 +820,12 @@ dependencies = [
 [[package]]
 name = "rgb-strict-encoding"
 version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37ae05007406dbf411ad79debab06ca8e142449f65443d0c9b20f01d11cec593"
+source = "git+https://github.com/rgb-protocol/rgb-strict-encoding?rev=cee846c#cee846c6423cec8886c34227f473912ccc1e8dd9"
 dependencies = [
  "amplify",
+ "amplify_apfloat",
+ "amplify_derive",
+ "amplify_num",
  "bitcoin",
  "rgb-strict-encoding-derive",
  "serde",
@@ -833,8 +835,7 @@ dependencies = [
 [[package]]
 name = "rgb-strict-encoding-derive"
 version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c03ab63c54d58c0064505372bc94722a6bfe8e1a79669d693a4c8af322ff9a81"
+source = "git+https://github.com/rgb-protocol/rgb-strict-encoding?rev=cee846c#cee846c6423cec8886c34227f473912ccc1e8dd9"
 dependencies = [
  "amplify_syn",
  "heck",
