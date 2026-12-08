@@ -385,7 +385,7 @@ impl MerkleBlock {
                         let depth = depth1 - 1;
                         let height = self.depth.to_u8() as u32 - depth.to_u8() as u32;
                         let pow = 2u32.pow(height);
-                        if offset % pow != 0 {
+                        if !offset.is_multiple_of(pow) {
                             offset += 2u32.pow(self.depth.to_u8() as u32 - depth1.to_u8() as u32);
                         } else {
                             self.cross_section[pos] =

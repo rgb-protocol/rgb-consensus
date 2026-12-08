@@ -9,7 +9,7 @@ keywords = ["bitcoin", "lightning", "rgb", "smart-contracts", "lnp-bp"]
 categories = ["cryptography::cryptocurrencies"]
 license = "Apache-2.0"
 edition = "2021"
-rust-version = "1.85.0"
+rust-version = "1.89.0"
 exclude = [".github"]
 
 [lib]
