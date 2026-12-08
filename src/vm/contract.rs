@@ -29,7 +29,7 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use bitcoin::{OutPoint as Outpoint, Txid};
-use chrono::{MappedLocalTime, TimeZone, Utc};
+use jiff::Timestamp;
 use strict_encoding::{StrictDecode, StrictDumb, StrictEncode};
 
 use super::claim::Claim;
@@ -236,9 +236,9 @@ impl Ord for WitnessPos {
 impl Display for WitnessPos {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}, ", self.layer1, self.height)?;
-        match Utc.timestamp_opt(self.timestamp, 0) {
-            MappedLocalTime::Single(time) => write!(f, "{}", time.format("%Y-%m-%d %H:%M:%S")),
-            _ => f.write_str("invalid timestamp"),
+        match Timestamp::from_second(self.timestamp) {
+            Ok(time) => write!(f, "{}", time.strftime("%Y-%m-%d %H:%M:%S")),
+            Err(_) => f.write_str("invalid timestamp"),
         }
     }
 }
@@ -455,6 +455,13 @@ mod test {
         assert_eq!(pos.height(), NonZeroU32::MIN);
         assert_eq!(pos.timestamp(), Layer1::Liquid.genesis_timestamp());
         assert_eq!(pos.layer1(), Layer1::Liquid);
+    }
+
+    #[test]
+    fn witness_pos_display() {
+        let pos =
+            WitnessPos::bitcoin(NonZeroU32::MIN, Layer1::Bitcoin.genesis_timestamp()).unwrap();
+        assert_eq!(pos.to_string(), "bitcoin:1, 2009-01-03 18:15:05");
     }
 
     #[test]
