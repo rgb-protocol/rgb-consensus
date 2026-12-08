@@ -40,7 +40,7 @@ use crate::validation::{EAnchor, OpsDag, SchemaRules, SpvProof};
 use crate::vm::{Claim, ContractStateAccess, ContractStateEvolve, OrdOpRef, WitnessOrd};
 use crate::{
     AssignmentType, Assignments, BundleId, ChainNet, ContractId, KnownTransition, Layer1, OpId,
-    Operation, Opout, RevealedState, SchemaId, TransitionBundle,
+    Operation, Opout, RevealedState, TransitionBundle,
 };
 
 /// Error validating a consignment.
@@ -534,7 +534,6 @@ pub struct Validator<'consignment, S: ContractStateAccess + ContractStateEvolve,
     consignment: CheckedConsignment<'consignment, C>,
 
     schema_rules: &'consignment SchemaRules,
-    schema_id: SchemaId,
     contract_id: ContractId,
     chain_net: ChainNet,
 
@@ -577,7 +576,6 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         // Frequently used computation-heavy data
         let genesis = consignment.genesis();
         let contract_id = genesis.contract_id();
-        let schema_id = genesis.schema_id;
         let chain_net = genesis.chain_net;
 
         let input_opouts = RefCell::new(BTreeSet::<Opout>::new());
@@ -594,7 +592,6 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
         Self {
             consignment,
             schema_rules,
-            schema_id,
             contract_id,
             chain_net,
             input_opouts,
@@ -770,21 +767,11 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
 
     // *** PART I: Validating business logic
     fn validate_genesis(&mut self) -> Result<(), ValidationError> {
-        let schema = self.schema_rules.schema();
-
-        // [VALIDATION]: Making sure that we were supplied with the schema
-        //               that corresponds to the schema of the contract genesis
-        if schema.schema_id() != self.schema_id {
-            return Err(ValidationError::InvalidConsignment(Failure::SchemaMismatch {
-                expected: self.schema_id,
-                actual: schema.schema_id(),
-            }));
-        }
-
-        // [VALIDATION]: Validate genesis
+        // [VALIDATION]: Validate genesis, making sure that we were supplied
+        //               with the schema that corresponds to the schema of
+        //               the contract genesis
         let genesis = self.consignment.genesis().clone();
         let claims = self.schema_rules.validate_state(
-            self.contract_id,
             OrdOpRef::Genesis(&genesis),
             self.contract_state.clone(),
             &BTreeMap::new(),
@@ -914,7 +901,6 @@ impl<'consignment, S: ContractStateAccess + ContractStateEvolve, C: ConsignmentA
                 ValidationError::InvalidConsignment(failure)
             })?;
         let claims = self.schema_rules.validate_state(
-            self.contract_id,
             OrdOpRef::Transition(transition, witness.txid, bundle_id),
             self.contract_state.clone(),
             &state_by_type,

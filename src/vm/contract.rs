@@ -399,7 +399,6 @@ pub trait ContractStateEvolve {
 }
 
 pub struct VmContext<'op, S: ContractStateAccess> {
-    pub contract_id: ContractId,
     pub op_info: OpInfo<'op>,
     pub contract_state: Rc<RefCell<S>>,
     pub pending_claims: RefCell<BTreeSet<Claim>>,

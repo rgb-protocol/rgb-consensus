@@ -229,6 +229,9 @@ pub enum Failure {
         expected: schema::FungibleType,
         found: schema::FungibleType,
     },
+    /// the state given as spent by operation {0} doesn't hold one state per
+    /// input of the operation, under the assignment type of the input.
+    PrevStateMismatch(OpId),
     /// evaluation of AluVM script for operation {0} has failed with the code
     /// {1:?} and message {2:?}.
     ScriptFailure(OpId, Option<u8>, Option<String>),

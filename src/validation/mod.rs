@@ -32,6 +32,7 @@ mod commitments;
 
 pub use commitments::{DbcError, DbcProof, EAnchor};
 pub use consignment::{CheckedConsignment, ConsignmentApi, OpRef, Scripts, CONSIGNMENT_MAX_LIBS};
+pub use logic::StructurallyValid;
 pub use ops_dag::OpsDag;
 pub use schema_def::{
     SchemaDefError, SchemaDefinition, SchemaRules, TypeLibs, SCHEMA_MAX_TYPE_LIBS,

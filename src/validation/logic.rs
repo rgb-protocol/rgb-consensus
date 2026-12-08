@@ -26,6 +26,7 @@ use std::rc::Rc;
 
 use aluvm::data::Number;
 use aluvm::isa::Instr;
+use aluvm::library::LibSite;
 use aluvm::reg::{Reg32, RegA};
 use aluvm::Vm;
 use amplify::confinement::Confined;
@@ -40,77 +41,125 @@ use crate::vm::{
     Claim, ContractStateAccess, ContractStateEvolve, OpInfo, OrdOpRef, RgbIsa, VmContext,
 };
 use crate::{
-    Assign, AssignmentType, Assignments, AssignmentsRef, ContractId, ExposedSeal, ExposedState,
-    GlobalState, GlobalStateSchema, GlobalValues, MetaSchema, Metadata, OpId, Operation,
+    Assign, AssignmentType, Assignments, AssignmentsRef, ExposedSeal, ExposedState, GlobalState,
+    GlobalStateSchema, GlobalValues, Inputs, MetaSchema, Metadata, OpId, Operation,
     OwnedStateSchema, RevealedState, Schema, SealClosingStrategy, Transition, TypedAssigns,
 };
 
 impl SchemaRules {
-    /// Checks an operation against the schema and runs its validator script.
+    /// Checks an operation against the schema, runs its validator script and
+    /// evolves the contract state with it.
+    ///
+    /// This is [`Self::validate_structure`] followed by
+    /// [`StructurallyValid::validate_script`] and by the evolution of
+    /// `contract_state`: see them for what is checked, for what `prev_state`
+    /// must be and for what the returned claims are worth.
     ///
     /// The schema, the type system and the AluVM libraries are the ones these
     /// rules were verified with, so they cannot be mismatched with each other.
-    pub fn validate_state<'validator, S: ContractStateAccess + ContractStateEvolve>(
-        &'validator self,
-        contract_id: ContractId,
+    pub fn validate_state<S: ContractStateAccess + ContractStateEvolve>(
+        &self,
         op: OrdOpRef,
         contract_state: Rc<RefCell<S>>,
-        prev_state: &'validator BTreeMap<AssignmentType, Vec<RevealedState>>,
+        prev_state: &BTreeMap<AssignmentType, Vec<RevealedState>>,
     ) -> Result<BTreeSet<Claim>, ValidationError> {
+        // We need to run scripts as the very last step, since before that
+        // we need to make sure that the operation data match the schema, so
+        // scripts are not required to validate the structure of the state
+        let structure = self.validate_structure(op)?;
+        let claims = structure.validate_script(contract_state.clone(), prev_state)?;
+        if contract_state.borrow_mut().evolve_state(op).is_err() {
+            return Err(ValidationError::InvalidConsignment(Failure::ContractStateFilled(
+                structure.opid,
+            )));
+        }
+        Ok(claims)
+    }
+
+    /// Checks the structure of an operation against the schema: the schema of
+    /// a genesis and its seal closing strategy, or the transition type, and the
+    /// types, the number of occurrences and the encoding of its metadata,
+    /// global state, inputs and assignments.
+    ///
+    /// Nothing but the operation is needed, neither the contract state nor the
+    /// state the operation spends: an input names the assignment type of the
+    /// output it spends, and the schema constrains the inputs by type and
+    /// number only. Whether those outputs exist, and what state they carry, is
+    /// not checked.
+    ///
+    /// The validator script is not run, so none of the rules the schema
+    /// enforces through it are checked. The returned [`StructurallyValid`] is
+    /// what allows to run it.
+    pub fn validate_structure<'op>(
+        &'op self,
+        op: OrdOpRef<'op>,
+    ) -> Result<StructurallyValid<'op>, ValidationError> {
         let schema = self.schema();
         let types = self.types();
         let opid = op.id();
 
-        let empty_assign_schema = AssignmentsSchema::default();
-        let (metadata_schema, global_schema, owned_schema, assign_schema, validator, ty) = match op
-        {
-            OrdOpRef::Genesis(genesis) => {
-                if genesis.seal_closing_strategy != SealClosingStrategy::FirstOpretOrTapret {
-                    return Err(ValidationError::InvalidConsignment(
-                        Failure::SchemaUnknownSealClosingStrategy(
-                            opid,
-                            genesis.seal_closing_strategy,
-                        ),
-                    ));
-                }
-                (
-                    &schema.genesis.metadata,
-                    &schema.genesis.globals,
-                    &empty_assign_schema,
-                    &schema.genesis.assignments,
-                    schema.genesis.validator,
-                    None::<u16>,
-                )
-            }
-            OrdOpRef::Transition(
-                Transition {
-                    transition_type, ..
-                },
-                ..,
-            ) => {
-                let transition_schema = match schema.transitions.get(transition_type) {
-                    None => {
+        let (metadata_schema, global_schema, inputs, assign_schema, validator, transition_type) =
+            match op {
+                OrdOpRef::Genesis(genesis) => {
+                    let schema_id = schema.schema_id();
+                    if genesis.schema_id != schema_id {
+                        return Err(ValidationError::InvalidConsignment(Failure::SchemaMismatch {
+                            expected: genesis.schema_id,
+                            actual: schema_id,
+                        }));
+                    }
+                    if genesis.seal_closing_strategy != SealClosingStrategy::FirstOpretOrTapret {
                         return Err(ValidationError::InvalidConsignment(
-                            Failure::SchemaUnknownTransitionType(opid, *transition_type),
+                            Failure::SchemaUnknownSealClosingStrategy(
+                                opid,
+                                genesis.seal_closing_strategy,
+                            ),
                         ));
                     }
-                    Some(transition_details) => &transition_details.transition_schema,
-                };
+                    (
+                        &schema.genesis.metadata,
+                        &schema.genesis.globals,
+                        None,
+                        &schema.genesis.assignments,
+                        schema.genesis.validator,
+                        None::<u16>,
+                    )
+                }
+                OrdOpRef::Transition(
+                    Transition {
+                        transition_type,
+                        inputs,
+                        ..
+                    },
+                    ..,
+                ) => {
+                    let transition_schema = match schema.transitions.get(transition_type) {
+                        None => {
+                            return Err(ValidationError::InvalidConsignment(
+                                Failure::SchemaUnknownTransitionType(opid, *transition_type),
+                            ));
+                        }
+                        Some(transition_details) => &transition_details.transition_schema,
+                    };
 
-                (
-                    &transition_schema.metadata,
-                    &transition_schema.globals,
-                    &transition_schema.inputs,
-                    &transition_schema.assignments,
-                    transition_schema.validator,
-                    Some(transition_type.into_inner()),
-                )
-            }
-        };
+                    (
+                        &transition_schema.metadata,
+                        &transition_schema.globals,
+                        Some((inputs, &transition_schema.inputs)),
+                        &transition_schema.assignments,
+                        transition_schema.validator,
+                        Some(transition_type.into_inner()),
+                    )
+                }
+            };
 
         schema.validate_metadata(opid, op.metadata(), metadata_schema, types)?;
         schema.validate_global_state(opid, op.globals(), global_schema, types)?;
-        schema.validate_prev_state(opid, prev_state, owned_schema)?;
+        // a genesis has no inputs
+        let input_counts = match inputs {
+            Some((inputs, input_schema)) => schema.validate_inputs(opid, inputs, input_schema)?,
+            None => BTreeMap::new(),
+        };
         match op.assignments() {
             AssignmentsRef::Genesis(assignments) => {
                 schema.validate_new_state(opid, assignments, assign_schema, types)?
@@ -120,21 +169,90 @@ impl SchemaRules {
             }
         };
 
-        let op_info = OpInfo::with(opid, &op, prev_state);
+        Ok(StructurallyValid {
+            rules: self,
+            op,
+            opid,
+            validator,
+            transition_type,
+            input_counts,
+        })
+    }
+}
+
+/// An operation whose structure matches the schema: the proof that
+/// [`SchemaRules::validate_structure`] accepted it.
+///
+/// Validator scripts rely on the structure of the operation they check, so
+/// running one takes this proof, which can't be built in any other way and
+/// which is bound to the rules that gave it.
+#[derive(Clone, Debug)]
+pub struct StructurallyValid<'op> {
+    rules: &'op SchemaRules,
+    op: OrdOpRef<'op>,
+    opid: OpId,
+    /// The validator script the schema defines for the operation, if any.
+    validator: Option<LibSite>,
+    /// The transition type the validator is entered with: none for a genesis.
+    transition_type: Option<u16>,
+    /// The number of inputs of the operation, by the assignment type they
+    /// name.
+    input_counts: BTreeMap<AssignmentType, u16>,
+}
+
+impl StructurallyValid<'_> {
+    /// Runs the validator script the schema defines for the operation,
+    /// returning the claims the script pushed.
+    ///
+    /// The script may read the global state of the contract (`cnc` and `ldc`
+    /// instructions), so `contract_state` must be the state of the contract
+    /// right before the operation: a script run against any other state gives
+    /// no verdict on the operation. The state is only read, never evolved.
+    ///
+    /// `prev_state` is the state assigned by the outputs the operation spends:
+    /// one state per input, under the assignment type of the input and in the
+    /// order of the inputs, so nothing for a genesis. A `prev_state` holding
+    /// more or fewer states of a type than the operation has inputs of that
+    /// type is refused with [`Failure::PrevStateMismatch`]. The states
+    /// themselves can't be checked: the script is given the ones it gets here
+    /// as what the operation spends, so the verdict holds only if they are the
+    /// ones those outputs really carry.
+    ///
+    /// `Ok` is the verdict of the script alone, and its claims are still to be
+    /// resolved: a claim is what the script demands from outside the contract,
+    /// not something it checked. A claim commits to the witness transaction
+    /// the operation was given with, which nothing here ties to the operation:
+    /// that is up to who checks the anchor of its bundle.
+    pub fn validate_script<S: ContractStateAccess>(
+        &self,
+        contract_state: Rc<RefCell<S>>,
+        prev_state: &BTreeMap<AssignmentType, Vec<RevealedState>>,
+    ) -> Result<BTreeSet<Claim>, ValidationError> {
+        let opid = self.opid;
+
+        let input_counts = self
+            .input_counts
+            .iter()
+            .map(|(ty, count)| (ty, usize::from(*count)));
+        if !prev_state
+            .iter()
+            .map(|(ty, state)| (ty, state.len()))
+            .eq(input_counts)
+        {
+            return Err(ValidationError::InvalidConsignment(Failure::PrevStateMismatch(opid)));
+        }
+
+        let op_info = OpInfo::with(opid, &self.op, prev_state);
         let context = VmContext {
-            contract_id,
             op_info,
             contract_state,
             pending_claims: RefCell::new(BTreeSet::new()),
         };
 
-        // We need to run scripts as the very last step, since before that
-        // we need to make sure that the operation data match the schema, so
-        // scripts are not required to validate the structure of the state
-        if let Some(validator) = validator {
-            let scripts = self.scripts();
+        if let Some(validator) = self.validator {
+            let scripts = self.rules.scripts();
             let mut vm = Vm::<Instr<RgbIsa<S>>>::new();
-            if let Some(ty) = ty {
+            if let Some(ty) = self.transition_type {
                 vm.registers.set_n(RegA::A16, Reg32::Reg0, ty);
             }
             if let Some(script) = scripts.get(&validator.lib) {
@@ -161,13 +279,7 @@ impl SchemaRules {
                 )));
             }
         }
-        // Extract claims before consuming contract_state
-        let claims = context.pending_claims.into_inner();
-        let contract_state = context.contract_state;
-        if contract_state.borrow_mut().evolve_state(op).is_err() {
-            return Err(ValidationError::InvalidConsignment(Failure::ContractStateFilled(opid)));
-        }
-        Ok(claims)
+        Ok(context.pending_claims.into_inner())
     }
 }
 
@@ -277,13 +389,20 @@ impl Schema {
         Ok(())
     }
 
-    fn validate_prev_state(
+    /// Checks the inputs against the schema, returning their number by the
+    /// assignment type they name.
+    fn validate_inputs(
         &self,
         id: OpId,
-        prev_state: &BTreeMap<AssignmentType, Vec<RevealedState>>,
+        inputs: &Inputs,
         assign_schema: &AssignmentsSchema,
-    ) -> Result<(), ValidationError> {
-        let type_ids = prev_state
+    ) -> Result<BTreeMap<AssignmentType, u16>, ValidationError> {
+        // an input names the assignment type of the output it spends
+        let mut input_counts = BTreeMap::<AssignmentType, u16>::new();
+        for input in inputs {
+            *input_counts.entry(input.ty).or_default() += 1;
+        }
+        let type_ids = input_counts
             .keys()
             .chain(assign_schema.keys())
             .collect::<HashSet<_>>();
@@ -293,7 +412,7 @@ impl Schema {
                     Failure::SchemaUnknownAssignmentType(id, *type_id),
                 ));
             };
-            let len = prev_state.get(type_id).map(|a| a.len() as u16).unwrap_or(0);
+            let len = input_counts.get(type_id).copied().unwrap_or(0);
             if let Err(err) = schema_occurrences.check(len) {
                 return Err(ValidationError::InvalidConsignment(Failure::SchemaInputOccurrences(
                     id, *type_id, err,
@@ -301,7 +420,7 @@ impl Schema {
             }
         }
 
-        Ok(())
+        Ok(input_counts)
     }
 
     fn validate_new_state<Seal: ExposedSeal>(
