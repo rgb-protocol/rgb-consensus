@@ -24,7 +24,7 @@ rgb-aluvm = { version = "=0.11.2-rc.2", features = [
 amplify = { version = "=4.8.1", features = [
     "rand",
 ] }
-rgb-ascii-armor = "1.0.2"
+rgb-ascii-armor = "1.0.6"
 baid64 = { package = "rgb-baid64", version = "1.0.0" }
 base85 = "=2.0.0"
 bitcoin = { version = "0.32.101", features = [
@@ -91,7 +91,7 @@ wasm-bindgen-test = "0.3"
 features = ["all"]
 
 [patch.crates-io]
-rgb-strict-encoding = { git = "https://github.com/rgb-protocol/rgb-strict-encoding", rev = "cee846c" }
-rgb-ascii-armor = { git = "https://github.com/rgb-protocol/rgb-ascii-armor", rev = "5f20e65" }
-rgb-strict-types = { git = "https://github.com/rgb-protocol/rgb-strict-types", rev = "d717301" }
-rgb-aluvm = { git = "https://github.com/rgb-protocol/rgb-aluvm", rev = "819cce4" }
+rgb-strict-encoding = { git = "https://github.com/rgb-protocol/rgb-strict-encoding", rev = "2f490f0" }
+rgb-ascii-armor = { git = "https://github.com/rgb-protocol/rgb-ascii-armor", rev = "8abb2fd" }
+rgb-strict-types = { git = "https://github.com/rgb-protocol/rgb-strict-types", rev = "4fc066c" }
+rgb-aluvm = { git = "https://github.com/rgb-protocol/rgb-aluvm", rev = "1163887" }
