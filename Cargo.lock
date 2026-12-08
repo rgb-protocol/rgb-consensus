@@ -686,7 +686,7 @@ dependencies = [
 [[package]]
 name = "rgb-aluvm"
 version = "0.11.2-rc.2"
-source = "git+https://github.com/rgb-protocol/rgb-aluvm?rev=1163887#116388768ebda5b3e2a411f456795c059f13b584"
+source = "git+https://github.com/rgb-protocol/rgb-aluvm?rev=4bdc08c#4bdc08ca986aa974397e12255b3d721a47f6b932"
 dependencies = [
  "amplify",
  "amplify_apfloat",
@@ -708,7 +708,7 @@ dependencies = [
 [[package]]
 name = "rgb-ascii-armor"
 version = "1.0.6"
-source = "git+https://github.com/rgb-protocol/rgb-ascii-armor?rev=8abb2fd#8abb2fd34b31cca8bf9d9a0ff253338c92dfe3f5"
+source = "git+https://github.com/rgb-protocol/rgb-ascii-armor?rev=871a672#871a672a64a925d4c5f84d8d38a814979ef8d296"
 dependencies = [
  "amplify",
  "amplify_derive",
@@ -723,8 +723,7 @@ dependencies = [
 [[package]]
 name = "rgb-baid64"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6429b58763ff01d97fbb32c8ded7e770bdd82e11fbc3b7c8d0e139ed5d91643b"
+source = "git+https://github.com/rgb-protocol/rgb-baid64?rev=b048d48#b048d48d270ae057f7fa77870ac588017c720c5b"
 dependencies = [
  "amplify",
  "amplify_derive",
@@ -794,7 +793,7 @@ dependencies = [
 [[package]]
 name = "rgb-strict-types"
 version = "1.0.6"
-source = "git+https://github.com/rgb-protocol/rgb-strict-types?rev=4fc066c#4fc066c2b5fbf1c6dc400384d0ae21787e6cd955"
+source = "git+https://github.com/rgb-protocol/rgb-strict-types?rev=29e0583#29e058303545e3293c68c009026327ee482668e0"
 dependencies = [
  "amplify",
  "amplify_derive",
