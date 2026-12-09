@@ -17,15 +17,15 @@ name = "rgbcore"
 crate-type = ["cdylib", "rlib"] # We need this for WASM
 
 [dependencies]
-rgb-aluvm = { version = "=0.11.2-rc.2", features = [
+rgb-aluvm = { version = "=0.11.2-rc.3", features = [
     "rgb-ascii-armor",
     "std",
 ] }
 amplify = { version = "=4.8.1", features = [
     "rand",
 ] }
-rgb-ascii-armor = "1.0.6"
-baid64 = { package = "rgb-baid64", version = "1.0.0" }
+rgb-ascii-armor = "1.0.7"
+baid64 = { package = "rgb-baid64", version = "1.0.1" }
 base85 = "=2.0.0"
 bitcoin = { version = "0.32.101", features = [
     "serde",
@@ -47,10 +47,10 @@ serde_crate = { package = "serde", version = "1", features = [
     "derive",
 ], optional = true }
 sha2 = "0.11.0"
-rgb-strict-encoding = { version = "~1.0.6", features = [
+rgb-strict-encoding = { version = "~1.0.7", features = [
     "bitcoin",
 ] }
-rgb-strict-types = { version = "~1.0.6", features = [
+rgb-strict-types = { version = "~1.0.7", features = [
     "armor",
 ] }
 # not used directly: pin amplify dependencies to avoid unreviewed updates
@@ -89,10 +89,3 @@ wasm-bindgen-test = "0.3"
 
 [package.metadata.docs.rs]
 features = ["all"]
-
-[patch.crates-io]
-rgb-strict-encoding = { git = "https://github.com/rgb-protocol/rgb-strict-encoding", rev = "2f490f0" }
-rgb-ascii-armor = { git = "https://github.com/rgb-protocol/rgb-ascii-armor", rev = "871a672" }
-rgb-strict-types = { git = "https://github.com/rgb-protocol/rgb-strict-types", rev = "29e0583" }
-rgb-aluvm = { git = "https://github.com/rgb-protocol/rgb-aluvm", rev = "4bdc08c" }
-rgb-baid64 = { git = "https://github.com/rgb-protocol/rgb-baid64", rev = "b048d48" }
