@@ -23,7 +23,7 @@ use bitcoin::{Transaction, TxMerkleNode, Txid};
 use serde_crate::{Deserialize, Serialize};
 
 use crate::dbc::LIB_NAME_BPCORE;
-use crate::vm::{BlockHeight, WitnessPos};
+use crate::vm::{BlockHeight, WitnessOrd, WitnessPos};
 use crate::Layer1;
 
 /// Merkle inclusion proof for a bitcoin transaction
@@ -103,6 +103,18 @@ impl SpvProof {
             return Err(SpvValidationError::MerkleRootMismatch);
         }
         Ok(())
+    }
+
+    /// Whether a resolver looking the witness up as `ord` contradicts this
+    /// proof, for a proof it cannot check as its best chain has no block at
+    /// [`SpvProof::block_height`]: either the proof is bogus or the resolver is
+    /// behind the chain it was built on.
+    ///
+    /// Only a witness mined at another height tells the proof is bogus. If the
+    /// witness is in the mempool or mined at the proof's height, the resolver
+    /// may just be behind, so the proof cannot be checked until it catches up.
+    pub fn contradicted_by(&self, ord: WitnessOrd) -> bool {
+        matches!(ord, WitnessOrd::Mined(pos) if pos.height() != self.block_height)
     }
 
     /// The chain position `header` places `txid` at, if this proof verifies

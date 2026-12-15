@@ -84,6 +84,8 @@ pub enum WitnessResolverError {
     WrongChainNet,
     /// operation is not supported by this resolver
     NotSupported,
+    /// the best chain has no block at height {0}
+    NoBlockAtHeight(NonZeroU32),
 }
 
 /// Trait to provide the [`WitnessOrd`] for a specific TX.
@@ -103,6 +105,11 @@ pub trait ResolveWitness {
     /// The returned header must be the one at `height` in the best known chain:
     /// this is what an SPV proof is checked against, so a resolver which serves a
     /// header from a stale block would accept proofs a reorg has invalidated.
+    ///
+    /// Returns `Err(NoBlockAtHeight)` when the best chain has no block at
+    /// `height`, i.e. it is beyond the tip: a resolver must tell this apart from
+    /// a failure to fetch the header, as it is a fact about the height being
+    /// asked for (e.g. the one of an SPV proof) and not about the resolver.
     ///
     /// Returns `Err(NotSupported)` by default; resolvers that support header
     /// fetching should override this method.
@@ -253,6 +260,7 @@ impl WitnessTask {
         resolver: &CheckedWitnessResolver<R>,
     ) -> Result<WitnessResolution, ValidationError> {
         let mut warning = None;
+        let mut beyond_tip = None;
 
         if let Some(spv_proof) = &self.spv_proof {
             match resolver.get_block_header(spv_proof.block_height) {
@@ -278,6 +286,10 @@ impl WitnessTask {
                     }
                 }
                 Err(WitnessResolverError::NotSupported) => { /* fall through to regular path */ }
+                // The proof points beyond the tip: either it is bogus or the
+                // resolver is behind the chain it was built on, which the
+                // witness lookup below may tell.
+                Err(WitnessResolverError::NoBlockAtHeight(_)) => beyond_tip = Some(spv_proof),
                 Err(err) => return Err(ValidationError::ResolverError(err)),
             }
         }
@@ -286,6 +298,12 @@ impl WitnessTask {
         match resolver.resolve_witness(self.txid) {
             Err(err) => Err(ValidationError::ResolverError(err)),
             Ok(WitnessStatus::Resolved(_, ord)) if ord != WitnessOrd::Archived => {
+                // Only a witness mined at another height tells the proof is
+                // bogus, otherwise it cannot be checked yet, as if the resolver
+                // served no headers.
+                if beyond_tip.is_some_and(|spv_proof| spv_proof.contradicted_by(ord)) {
+                    warning = Some(Warning::InvalidSpvProof(self.bundle_id, self.txid));
+                }
                 Ok(WitnessResolution {
                     txid: self.txid,
                     ord,
@@ -917,6 +935,7 @@ mod test {
     use bitcoin::{BlockHash, CompactTarget, TxMerkleNode};
 
     use super::*;
+    use crate::vm::WitnessPos;
 
     fn header() -> Header {
         Header {
@@ -1013,6 +1032,113 @@ mod test {
         assert!(
             !pending.is_resolved(),
             "an archived (rejected) witness must not count as resolved"
+        );
+    }
+
+    /// Resolver whose best chain is shorter than the SPV proof's height, and
+    /// which looks the witness up as `status`.
+    struct BeyondTip {
+        status: WitnessStatus,
+    }
+    impl ResolveWitness for BeyondTip {
+        fn resolve_witness(&self, _: Txid) -> Result<WitnessStatus, WitnessResolverError> {
+            Ok(self.status.clone())
+        }
+        fn get_block_header(&self, height: NonZeroU32) -> Result<Header, WitnessResolverError> {
+            Err(WitnessResolverError::NoBlockAtHeight(height))
+        }
+        fn check_chain_net(&self, _: ChainNet) -> Result<(), WitnessResolverError> { Ok(()) }
+    }
+
+    fn beyond_tip_task() -> (WitnessTask, Tx, NonZeroU32) {
+        let tx = Tx {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![],
+            output: vec![],
+        };
+        let proof_height = NonZeroU32::new(200).unwrap();
+        let task = WitnessTask {
+            bundle_id: BundleId::from([0xADu8; 32]),
+            txid: tx.compute_txid(),
+            spv_proof: Some(SpvProof {
+                block_height: proof_height,
+                pos: 0,
+                merkle: none!(),
+            }),
+            layer1: Layer1::Bitcoin,
+        };
+        (task, tx, proof_height)
+    }
+
+    fn mined_at(height: u32) -> WitnessOrd {
+        WitnessOrd::Mined(
+            WitnessPos::bitcoin(NonZeroU32::new(height).unwrap(), 1231006505).unwrap(),
+        )
+    }
+
+    /// A proof beyond the tip of a witness mined at another height is wrong for
+    /// this chain: the witness takes the looked up ordering, the proof being
+    /// reported as invalid, as one failing to verify would be.
+    #[test]
+    fn proof_beyond_tip_of_witness_mined_elsewhere_is_invalid() {
+        let (task, tx, _) = beyond_tip_task();
+        let ord = mined_at(100);
+        let resolver = CheckedWitnessResolver {
+            inner: BeyondTip {
+                status: WitnessStatus::Resolved(tx, ord),
+            },
+        };
+        assert_eq!(
+            task.resolve(&resolver),
+            Ok(WitnessResolution {
+                txid: task.txid,
+                ord,
+                warning: Some(Warning::InvalidSpvProof(task.bundle_id, task.txid)),
+            })
+        );
+    }
+
+    /// A proof beyond the tip of a witness the resolver has in the mempool or
+    /// sees mined at the proof's height may just be ahead of the resolver: it
+    /// cannot be checked, so the witness takes the looked up ordering, as if the
+    /// resolver served no headers.
+    #[test]
+    fn proof_beyond_tip_of_witness_not_mined_elsewhere_is_unchecked() {
+        let (task, tx, proof_height) = beyond_tip_task();
+        for ord in [WitnessOrd::Tentative, mined_at(proof_height.get())] {
+            let resolver = CheckedWitnessResolver {
+                inner: BeyondTip {
+                    status: WitnessStatus::Resolved(tx.clone(), ord),
+                },
+            };
+            assert_eq!(
+                task.resolve(&resolver),
+                Ok(WitnessResolution {
+                    txid: task.txid,
+                    ord,
+                    warning: None,
+                })
+            );
+        }
+    }
+
+    /// A proof beyond the tip does not save a witness the resolver doesn't know
+    /// from being rejected, as it would be without a proof.
+    #[test]
+    fn proof_beyond_tip_of_unknown_witness_is_rejected() {
+        let (task, _, _) = beyond_tip_task();
+        let resolver = CheckedWitnessResolver {
+            inner: BeyondTip {
+                status: WitnessStatus::Unresolved,
+            },
+        };
+        assert_eq!(
+            task.resolve(&resolver),
+            Err(ValidationError::InvalidConsignment(Failure::SealNoPubWitness(
+                task.bundle_id,
+                task.txid
+            )))
         );
     }
 }
